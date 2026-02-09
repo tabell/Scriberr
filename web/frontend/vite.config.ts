@@ -2,8 +2,25 @@ import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import path from "path"
+import { execSync } from "node:child_process"
 
 import { VitePWA } from 'vite-plugin-pwa'
+
+const resolveGitHash = () => {
+  if (process.env.VITE_GIT_HASH) {
+    return process.env.VITE_GIT_HASH
+  }
+
+  try {
+    return execSync("git rev-parse --short HEAD", { stdio: ['ignore', 'pipe', 'ignore'] })
+      .toString()
+      .trim()
+  } catch {
+    return "unknown"
+  }
+}
+
+const gitHash = resolveGitHash()
 
 // https://vite.dev/config/
 export default defineConfig({
@@ -41,6 +58,9 @@ export default defineConfig({
     })
   ],
   clearScreen: false, // Disable clear screen to preserve logs
+  define: {
+    'import.meta.env.VITE_GIT_HASH': JSON.stringify(gitHash),
+  },
   resolve: {
     alias: {
       "@": path.resolve(__dirname, "./src"),

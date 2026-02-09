@@ -13,7 +13,7 @@ import { AudioRecorder } from "./AudioRecorder";
 import { SystemAudioRecorder } from "./SystemAudioRecorder";
 import { QuickTranscriptionDialog } from "@/features/transcription/components/QuickTranscriptionDialog";
 import { YouTubeDownloadDialog } from "@/features/transcription/components/YouTubeDownloadDialog";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "@/features/auth/hooks/useAuth";
 import { isVideoFile, isAudioFile } from "../utils/fileProcessor";
 import { useGlobalUpload } from "@/contexts/GlobalUploadContext";
@@ -31,6 +31,7 @@ interface HeaderProps {
 
 export function Header({ onFileSelect, onMultiTrackClick, onDownloadComplete }: HeaderProps) {
 	const navigate = useNavigate();
+	const location = useLocation();
 	const { logout } = useAuth();
 	const fileInputRef = useRef<HTMLInputElement>(null);
 	const videoFileInputRef = useRef<HTMLInputElement>(null);
@@ -38,6 +39,8 @@ export function Header({ onFileSelect, onMultiTrackClick, onDownloadComplete }: 
 	const [isSystemRecorderOpen, setIsSystemRecorderOpen] = useState(false);
 	const [isQuickTranscriptionOpen, setIsQuickTranscriptionOpen] = useState(false);
 	const [isYouTubeDialogOpen, setIsYouTubeDialogOpen] = useState(false);
+	const buildHash = import.meta.env.VITE_GIT_HASH || "unknown";
+	const showBuildHash = location.pathname === "/";
 
 	// Use global upload context as fallback when props are not provided
 	const globalUpload = useGlobalUpload();
@@ -139,7 +142,14 @@ export function Header({ onFileSelect, onMultiTrackClick, onDownloadComplete }: 
 		<header className="sticky top-4 sm:top-6 z-50 glass rounded-[var(--radius-card)] px-4 py-3 sm:px-6 sm:py-4 transition-all duration-500 shadow-[var(--shadow-float)] border border-[var(--border-subtle)]">
 			<div className="flex items-center justify-between">
 				{/* Left side - Logo navigates home */}
-				<ScriberrLogo onClick={handleHomeClick} />
+				<div className="flex items-center gap-2">
+					<ScriberrLogo onClick={handleHomeClick} />
+					{showBuildHash && (
+						<span className="text-[10px] uppercase tracking-wider text-[var(--text-tertiary)]">
+							{buildHash}
+						</span>
+					)}
+				</div>
 
 				{/* Right side - Plus (Add Audio), Grip Menu, Theme Switcher */}
 				<div className="flex items-center gap-2 sm:gap-3">
