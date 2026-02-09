@@ -23,6 +23,7 @@ import { LogsDialog } from "./audio-detail/LogsDialog";
 import { SummaryDialog } from "./audio-detail/SummaryDialog";
 import { ChatSidePanel } from "./ChatSidePanel";
 import { useIsMobile } from "@/hooks/use-mobile";
+import { useAuth } from "@/features/auth/hooks/useAuth";
 
 // Types
 interface AudioDetailViewProps {
@@ -33,6 +34,7 @@ export const AudioDetailView = function AudioDetailView({ audioId: propAudioId }
     const { audioId: paramAudioId } = useParams<{ audioId: string }>();
     const audioId = propAudioId || paramAudioId;
     const navigate = useNavigate();
+    const { getAuthHeaders } = useAuth();
 
     // Refs
     const audioPlayerRef = useRef<EmberPlayerRef>(null);
@@ -55,9 +57,10 @@ export const AudioDetailView = function AudioDetailView({ audioId: propAudioId }
     const [executionDialogOpen, setExecutionDialogOpen] = useState(false);
     const [logsDialogOpen, setLogsDialogOpen] = useState(false);
     const [summaryDialogOpen, setSummaryDialogOpen] = useState(false);
+    const [retryingDiarization, setRetryingDiarization] = useState(false);
 
     // Data Fetching
-    const { data: audioFile, isLoading, error } = useAudioDetail(audioId || "");
+    const { data: audioFile, isLoading, error, refetch: refetchAudio } = useAudioDetail(audioId || "");
     const { data: pipelineStatus } = usePipelineStatus(audioId || "", !!audioId);
     const { mutate: updateTitle } = useUpdateTitle(audioId || "");
     // Fetch transcript & speakers here to support menu actions
@@ -134,6 +137,28 @@ export const AudioDetailView = function AudioDetailView({ audioId: propAudioId }
         }
     };
 
+    const handleRetryDiarization = async () => {
+        if (!audioId || !audioFile) return;
+        try {
+            setRetryingDiarization(true);
+            const response = await fetch(`/api/v1/transcription/${audioId}/retry-diarization`, {
+                method: "POST",
+                headers: {
+                    ...getAuthHeaders(),
+                },
+            });
+            if (response.ok) {
+                refetchAudio();
+            } else {
+                alert("Failed to retry diarization");
+            }
+        } catch {
+            alert("Error retrying diarization");
+        } finally {
+            setRetryingDiarization(false);
+        }
+    };
+
     if (!audioId) return <div>Invalid Audio ID</div>;
 
     // Handler for notes/chat exclusivity
@@ -190,6 +215,10 @@ export const AudioDetailView = function AudioDetailView({ audioId: propAudioId }
             failed: "Failed",
         } as Record<string, string>)[stage] || stage
         : undefined;
+    const canRetryDiarization =
+        audioFile.status === "failed" &&
+        audioFile.diarization === true &&
+        audioFile.diarization_status === "failed";
 
     return (
         <div className="h-screen flex flex-col bg-[var(--bg-main)] relative selection:bg-[var(--brand-light)] overflow-hidden">
@@ -354,6 +383,20 @@ export const AudioDetailView = function AudioDetailView({ audioId: propAudioId }
                                                         <StickyNote className={cn("mr-2 h-4 w-4 opacity-70", notesOpen && "text-[var(--brand-solid)]")} />
                                                         Notes
                                                     </DropdownMenuItem>
+                                                    {canRetryDiarization && (
+                                                        <DropdownMenuItem
+                                                            onClick={handleRetryDiarization}
+                                                            disabled={retryingDiarization}
+                                                            className="rounded-[8px] cursor-pointer"
+                                                        >
+                                                            {retryingDiarization ? (
+                                                                <Loader2 className="mr-2 h-4 w-4 animate-spin opacity-70" />
+                                                            ) : (
+                                                                <Activity className="mr-2 h-4 w-4 opacity-70" />
+                                                            )}
+                                                            Retry Diarization
+                                                        </DropdownMenuItem>
+                                                    )}
                                                     <DropdownMenuSeparator className="bg-[var(--border-subtle)] my-1" />
                                                     <DropdownMenuItem onClick={() => handleSetChatOpen(!chatOpen)} className="rounded-[8px] cursor-pointer">
                                                         <MessageCircle className={cn("mr-2 h-4 w-4 opacity-70", chatOpen && "text-[var(--brand-solid)]")} />

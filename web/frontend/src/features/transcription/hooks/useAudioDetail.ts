@@ -55,6 +55,8 @@ export interface AudioFile {
     created_at: string;
     audio_path: string;
     diarization?: boolean;
+    diarization_status?: "none" | "processing" | "completed" | "failed";
+    diarization_error?: string | null;
     is_multi_track?: boolean;
     multi_track_files?: MultiTrackFile[];
     merged_audio_path?: string;
@@ -65,6 +67,7 @@ export interface AudioFile {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         [key: string]: any;
     };
+    transcript?: string | null;
 }
 
 export interface PipelineStatusData {

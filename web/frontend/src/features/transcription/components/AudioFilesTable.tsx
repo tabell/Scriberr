@@ -10,7 +10,8 @@ import {
 	Check,
 	AlertCircle,
 	Clock,
-	X
+	X,
+	RotateCcw
 } from "lucide-react";
 import { WandAdvancedIcon } from "@/components/icons/WandAdvancedIcon";
 // Checkbox removed
@@ -233,6 +234,7 @@ export const AudioFilesTable = memo(function AudioFilesTable({
 	const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
 	const [transcriptionLoading, setTranscriptionLoading] = useState(false);
 	const [killingJobs, setKillingJobs] = useState<Set<string>>(new Set());
+	const [retryingDiarizationJobs, setRetryingDiarizationJobs] = useState<Set<string>>(new Set());
 	const [transcribeDDialogOpen, setTranscribeDDialogOpen] = useState(false);
 	// eslint-disable-next-line @typescript-eslint/no-explicit-any
 	const [trackProgress, setTrackProgress] = useState<Record<string, any>>({});
@@ -470,6 +472,33 @@ export const AudioFilesTable = memo(function AudioFilesTable({
 			});
 		}
 	}, [selectedFile, getAuthHeaders, refetch]);
+
+	const handleRetryDiarization = useCallback(async (file: AudioFile) => {
+		try {
+			setRetryingDiarizationJobs((prev) => new Set(prev).add(file.id));
+
+			const response = await fetch(`/api/v1/transcription/${file.id}/retry-diarization`, {
+				method: "POST",
+				headers: {
+					...getAuthHeaders(),
+				},
+			});
+
+			if (response.ok) {
+				refetch();
+			} else {
+				alert("Failed to retry diarization");
+			}
+		} catch {
+			alert("Error retrying diarization");
+		} finally {
+			setRetryingDiarizationJobs((prev) => {
+				const next = new Set(prev);
+				next.delete(file.id);
+				return next;
+			});
+		}
+	}, [getAuthHeaders, refetch]);
 
 	// Bulk Actions Handlers
 	const handleBulkTranscribe = useCallback(async (params: WhisperXParams) => {
@@ -873,6 +902,26 @@ export const AudioFilesTable = memo(function AudioFilesTable({
 										>
 											{(file.status !== "processing" && file.status !== "pending") && (
 												<>
+													{file.status === "failed" && file.diarization && file.diarization_status === "failed" && (
+														<Tooltip>
+															<TooltipTrigger asChild>
+																<Button
+																	variant="ghost"
+																	size="icon"
+																	onClick={() => handleRetryDiarization(file)}
+																	disabled={retryingDiarizationJobs.has(file.id)}
+																	className="h-9 w-9 rounded-lg text-gray-400 hover:text-[var(--brand-solid)] hover:bg-orange-50 cursor-pointer transition-colors"
+																>
+																	{retryingDiarizationJobs.has(file.id) ? (
+																		<Loader2 className="h-5 w-5 animate-spin" strokeWidth={2} />
+																	) : (
+																		<RotateCcw className="h-5 w-5" strokeWidth={2} />
+																	)}
+																</Button>
+															</TooltipTrigger>
+															<TooltipContent>Retry Diarization</TooltipContent>
+														</Tooltip>
+													)}
 													<Tooltip>
 														<TooltipTrigger asChild>
 															<Button

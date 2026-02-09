@@ -8,6 +8,8 @@ export interface AudioFile {
     created_at: string;
     audio_path: string;
     diarization?: boolean;
+    diarization_status?: "none" | "processing" | "completed" | "failed";
+    diarization_error?: string;
     is_multi_track?: boolean;
     error_message?: string;
     pipeline_stage?: string;
