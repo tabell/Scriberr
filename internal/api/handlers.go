@@ -992,6 +992,8 @@ func (h *Handler) StartTranscription(c *gin.Context) {
 	if err != nil {
 		return
 	}
+	// This path always runs full transcription; retry-only mode has a dedicated endpoint.
+	requestParams.DiarizationOnly = false
 
 	// Update job with parameters
 	job.Parameters = *requestParams
@@ -1029,6 +1031,57 @@ func (h *Handler) StartTranscription(c *gin.Context) {
 
 	filename := filepath.Base(job.AudioPath)
 	logger.JobStarted(jobID, filename, requestParams.ModelFamily, params)
+
+	c.JSON(http.StatusOK, job)
+}
+
+// @Summary Retry diarization on an existing transcript
+// @Description Re-runs diarization and merges speakers into the existing transcript without re-transcribing audio
+// @Tags transcription
+// @Produce json
+// @Param id path string true "Job ID"
+// @Success 200 {object} models.TranscriptionJob
+// @Failure 400 {object} map[string]string
+// @Failure 404 {object} map[string]string
+// @Router /api/v1/transcription/{id}/retry-diarization [post]
+// @Security ApiKeyAuth
+// @Security BearerAuth
+func (h *Handler) RetryDiarization(c *gin.Context) {
+	jobID := c.Param("id")
+
+	job, err := h.jobRepo.FindByID(c.Request.Context(), jobID)
+	if err != nil {
+		if err == gorm.ErrRecordNotFound {
+			c.JSON(http.StatusNotFound, gin.H{"error": "Job not found"})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to get job"})
+		return
+	}
+
+	if job.Transcript == nil || *job.Transcript == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Cannot retry diarization without an existing transcript"})
+		return
+	}
+
+	job.Parameters.Diarize = true
+	job.Parameters.DiarizationOnly = true
+	job.Diarization = true
+	job.Status = models.StatusPending
+	job.ErrorMessage = nil
+	job.DiarizationError = nil
+	job.DiarizationStatus = models.DiarizationStatusProcessing
+
+	if err := h.jobRepo.Update(c.Request.Context(), job); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to update job"})
+		return
+	}
+
+	if err := h.taskQueue.EnqueueJob(jobID); err != nil {
+		logger.Error("Failed to enqueue diarization retry job", "job_id", jobID, "error", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to enqueue job"})
+		return
+	}
 
 	c.JSON(http.StatusOK, job)
 }

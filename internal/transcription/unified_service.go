@@ -366,14 +366,28 @@ func (u *UnifiedTranscriptionService) processSingleTrackJob(
 	var transcriptResult *interfaces.TranscriptResult
 	var diarizationResult *interfaces.DiarizationResult
 	forceSeparateDiarization := transcriptionModelID == ModelWhisperX && job.Parameters.Diarize
+	diarizationOnly := job.Parameters.DiarizationOnly && job.Parameters.Diarize
 
 	if !job.Parameters.Diarize {
 		_ = u.jobRepo.UpdateDiarizationStatus(ctx, job.ID, models.DiarizationStatusNone)
 		_ = u.jobRepo.UpdateDiarizationError(ctx, job.ID, nil)
 	}
 
+	// Reuse existing transcript for diarization-only retries.
+	if diarizationOnly {
+		if job.Transcript == nil || *job.Transcript == "" {
+			return fmt.Errorf("diarization-only requested but transcript is not available")
+		}
+		existingTranscript, err := u.parseStoredTranscript(*job.Transcript)
+		if err != nil {
+			return fmt.Errorf("failed to parse existing transcript for diarization retry: %w", err)
+		}
+		transcriptResult = existingTranscript
+		u.emitPipelineUpdate(ctx, execution, models.StageDiarizing, 65, "Loaded existing transcript for diarization retry", nil)
+	}
+
 	// Perform transcription using the preprocessed audio
-	if transcriptionModelID != "" {
+	if !diarizationOnly && transcriptionModelID != "" {
 		u.emitPipelineUpdate(ctx, execution, models.StageTranscribing, 30, "Running transcription model", nil)
 		logger.Info("Running transcription", "model_id", transcriptionModelID)
 		transcriptionAdapter, err := u.registry.GetTranscriptionAdapter(transcriptionModelID)
@@ -394,7 +408,7 @@ func (u *UnifiedTranscriptionService) processSingleTrackJob(
 		u.emitPipelineUpdate(ctx, execution, models.StagePersisting, 60, "Saving transcription output", nil)
 	}
 
-	if transcriptResult != nil {
+	if !diarizationOnly && transcriptResult != nil {
 		if err := u.saveTranscriptionResults(job.ID, transcriptResult); err != nil {
 			return fmt.Errorf("failed to save transcription results: %w", err)
 		}
@@ -402,15 +416,14 @@ func (u *UnifiedTranscriptionService) processSingleTrackJob(
 
 	// Perform diarization if requested and not already done by transcription
 	shouldRunSeparateDiarization := job.Parameters.Diarize && diarizationModelID != "" &&
-		(!u.transcriptionIncludesDiarization(transcriptionModelID, job.Parameters) || forceSeparateDiarization)
+		(diarizationOnly || !u.transcriptionIncludesDiarization(transcriptionModelID, job.Parameters) || forceSeparateDiarization)
 	if shouldRunSeparateDiarization {
 		u.emitPipelineUpdate(ctx, execution, models.StageDiarizing, 70, "Running speaker diarization", nil)
 		if err := u.preflightDiarization(job.Parameters, diarizationModelID); err != nil {
 			errMsg := err.Error()
 			_ = u.jobRepo.UpdateDiarizationStatus(ctx, job.ID, models.DiarizationStatusFailed)
 			_ = u.jobRepo.UpdateDiarizationError(ctx, job.ID, &errMsg)
-			logger.Warn("Diarization preflight failed, skipping diarization", "job_id", job.ID, "error", errMsg)
-			return nil
+			return fmt.Errorf("diarization preflight failed: %w", err)
 		}
 
 		_ = u.jobRepo.UpdateDiarizationStatus(ctx, job.ID, models.DiarizationStatusProcessing)
@@ -425,7 +438,7 @@ func (u *UnifiedTranscriptionService) processSingleTrackJob(
 			errMsg := fmt.Sprintf("failed to get diarization adapter: %v", err)
 			_ = u.jobRepo.UpdateDiarizationStatus(ctx, job.ID, models.DiarizationStatusFailed)
 			_ = u.jobRepo.UpdateDiarizationError(ctx, job.ID, &errMsg)
-			return nil
+			return fmt.Errorf("%s", errMsg)
 		}
 
 		// Use the same preprocessed audio for diarization
@@ -434,8 +447,7 @@ func (u *UnifiedTranscriptionService) processSingleTrackJob(
 			errMsg := err.Error()
 			_ = u.jobRepo.UpdateDiarizationStatus(ctx, job.ID, models.DiarizationStatusFailed)
 			_ = u.jobRepo.UpdateDiarizationError(ctx, job.ID, &errMsg)
-			logger.Warn("Diarization failed, keeping transcript without speakers", "job_id", job.ID, "error", errMsg)
-			return nil
+			return fmt.Errorf("diarization failed: %w", err)
 		}
 
 		_ = u.jobRepo.UpdateDiarizationStatus(ctx, job.ID, models.DiarizationStatusCompleted)
@@ -449,10 +461,14 @@ func (u *UnifiedTranscriptionService) processSingleTrackJob(
 				errMsg := fmt.Sprintf("failed to save merged transcript: %v", err)
 				_ = u.jobRepo.UpdateDiarizationStatus(ctx, job.ID, models.DiarizationStatusFailed)
 				_ = u.jobRepo.UpdateDiarizationError(ctx, job.ID, &errMsg)
-				logger.Warn("Failed to persist merged diarization results", "job_id", job.ID, "error", errMsg)
-				return nil
+				return fmt.Errorf("%s", errMsg)
 			}
 		}
+	} else if job.Parameters.Diarize {
+		// Diarization was requested but no separate diarization path was available.
+		// This usually means the transcription model handled diarization internally.
+		_ = u.jobRepo.UpdateDiarizationStatus(ctx, job.ID, models.DiarizationStatusCompleted)
+		_ = u.jobRepo.UpdateDiarizationError(ctx, job.ID, nil)
 	}
 
 	u.emitPipelineUpdate(ctx, execution, models.StagePersisting, 95, "Finalizing outputs", nil)
@@ -1041,6 +1057,14 @@ func (u *UnifiedTranscriptionService) convertTranscriptResultToJSON(result *inte
 	}
 
 	return string(jsonBytes), nil
+}
+
+func (u *UnifiedTranscriptionService) parseStoredTranscript(raw string) (*interfaces.TranscriptResult, error) {
+	var result interfaces.TranscriptResult
+	if err := json.Unmarshal([]byte(raw), &result); err != nil {
+		return nil, err
+	}
+	return &result, nil
 }
 
 // GetSupportedModels returns all supported models through the new architecture
