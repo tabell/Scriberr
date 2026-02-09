@@ -115,6 +115,16 @@ func (m *MockJobRepository) UpdateError(ctx context.Context, jobID string, error
 	return args.Error(0)
 }
 
+func (m *MockJobRepository) UpdateDiarizationStatus(ctx context.Context, jobID string, status string) error {
+	args := m.Called(ctx, jobID, status)
+	return args.Error(0)
+}
+
+func (m *MockJobRepository) UpdateDiarizationError(ctx context.Context, jobID string, errorMsg *string) error {
+	args := m.Called(ctx, jobID, errorMsg)
+	return args.Error(0)
+}
+
 func (m *MockJobRepository) FindByStatus(ctx context.Context, status models.JobStatus) ([]models.TranscriptionJob, error) {
 	args := m.Called(ctx, status)
 	if args.Get(0) == nil {

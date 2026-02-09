@@ -24,6 +24,7 @@ import (
 const (
 	ModelWhisperX        = "whisperx"
 	ModelPyannote        = "pyannote"
+	ModelPyannoteSeg30   = "pyannote/segmentation-3.0"
 	ModelParakeet        = "parakeet"
 	ModelCanary          = "canary"
 	ModelSortformer      = "sortformer"
@@ -286,6 +287,12 @@ func (u *UnifiedTranscriptionService) processSingleTrackJob(ctx context.Context,
 
 	var transcriptResult *interfaces.TranscriptResult
 	var diarizationResult *interfaces.DiarizationResult
+	forceSeparateDiarization := transcriptionModelID == ModelWhisperX && job.Parameters.Diarize
+
+	if !job.Parameters.Diarize {
+		_ = u.jobRepo.UpdateDiarizationStatus(ctx, job.ID, models.DiarizationStatusNone)
+		_ = u.jobRepo.UpdateDiarizationError(ctx, job.ID, nil)
+	}
 
 	// Perform transcription using the preprocessed audio
 	if transcriptionModelID != "" {
@@ -297,6 +304,9 @@ func (u *UnifiedTranscriptionService) processSingleTrackJob(ctx context.Context,
 
 		// Convert parameters for this specific model
 		params := u.convertParametersForModel(job.Parameters, transcriptionModelID)
+		if forceSeparateDiarization {
+			params["diarize"] = false
+		}
 
 		transcriptResult, err = transcriptionAdapter.Transcribe(ctx, preprocessedInput, params, procCtx)
 		if err != nil {
@@ -304,35 +314,62 @@ func (u *UnifiedTranscriptionService) processSingleTrackJob(ctx context.Context,
 		}
 	}
 
-	// Perform diarization if requested and not already done by transcription
-	if job.Parameters.Diarize && diarizationModelID != "" {
-		// Convert parameters for diarization model
-		diarizationParams := u.convertParametersForModel(job.Parameters, diarizationModelID)
-
-		if !u.transcriptionIncludesDiarization(transcriptionModelID, job.Parameters) {
-			logger.Info("Running separate diarization", "model_id", diarizationModelID)
-			diarizationAdapter, err := u.registry.GetDiarizationAdapter(diarizationModelID)
-			if err != nil {
-				return fmt.Errorf("failed to get diarization adapter: %w", err)
-			}
-
-			// Use the same preprocessed audio for diarization
-			diarizationResult, err = diarizationAdapter.Diarize(ctx, preprocessedInput, diarizationParams, procCtx)
-			if err != nil {
-				return fmt.Errorf("diarization failed: %w", err)
-			}
-
-			// Merge diarization results with transcription
-			if transcriptResult != nil && diarizationResult != nil {
-				transcriptResult = u.mergeDiarizationWithTranscription(transcriptResult, diarizationResult)
-			}
-		}
-	}
-
-	// Save results to database
 	if transcriptResult != nil {
 		if err := u.saveTranscriptionResults(job.ID, transcriptResult); err != nil {
 			return fmt.Errorf("failed to save transcription results: %w", err)
+		}
+	}
+
+	// Perform diarization if requested and not already done by transcription
+	shouldRunSeparateDiarization := job.Parameters.Diarize && diarizationModelID != "" &&
+		(!u.transcriptionIncludesDiarization(transcriptionModelID, job.Parameters) || forceSeparateDiarization)
+	if shouldRunSeparateDiarization {
+		if err := u.preflightDiarization(job.Parameters, diarizationModelID); err != nil {
+			errMsg := err.Error()
+			_ = u.jobRepo.UpdateDiarizationStatus(ctx, job.ID, models.DiarizationStatusFailed)
+			_ = u.jobRepo.UpdateDiarizationError(ctx, job.ID, &errMsg)
+			logger.Warn("Diarization preflight failed, skipping diarization", "job_id", job.ID, "error", errMsg)
+			return nil
+		}
+
+		_ = u.jobRepo.UpdateDiarizationStatus(ctx, job.ID, models.DiarizationStatusProcessing)
+		_ = u.jobRepo.UpdateDiarizationError(ctx, job.ID, nil)
+
+		// Convert parameters for diarization model
+		diarizationParams := u.convertParametersForModel(job.Parameters, diarizationModelID)
+
+		logger.Info("Running separate diarization", "model_id", diarizationModelID)
+		diarizationAdapter, err := u.registry.GetDiarizationAdapter(diarizationModelID)
+		if err != nil {
+			errMsg := fmt.Sprintf("failed to get diarization adapter: %v", err)
+			_ = u.jobRepo.UpdateDiarizationStatus(ctx, job.ID, models.DiarizationStatusFailed)
+			_ = u.jobRepo.UpdateDiarizationError(ctx, job.ID, &errMsg)
+			return nil
+		}
+
+		// Use the same preprocessed audio for diarization
+		diarizationResult, err = diarizationAdapter.Diarize(ctx, preprocessedInput, diarizationParams, procCtx)
+		if err != nil {
+			errMsg := err.Error()
+			_ = u.jobRepo.UpdateDiarizationStatus(ctx, job.ID, models.DiarizationStatusFailed)
+			_ = u.jobRepo.UpdateDiarizationError(ctx, job.ID, &errMsg)
+			logger.Warn("Diarization failed, keeping transcript without speakers", "job_id", job.ID, "error", errMsg)
+			return nil
+		}
+
+		_ = u.jobRepo.UpdateDiarizationStatus(ctx, job.ID, models.DiarizationStatusCompleted)
+		_ = u.jobRepo.UpdateDiarizationError(ctx, job.ID, nil)
+
+		// Merge diarization results with transcription
+		if transcriptResult != nil && diarizationResult != nil {
+			transcriptResult = u.mergeDiarizationWithTranscription(transcriptResult, diarizationResult)
+			if err := u.saveTranscriptionResults(job.ID, transcriptResult); err != nil {
+				errMsg := fmt.Sprintf("failed to save merged transcript: %v", err)
+				_ = u.jobRepo.UpdateDiarizationStatus(ctx, job.ID, models.DiarizationStatusFailed)
+				_ = u.jobRepo.UpdateDiarizationError(ctx, job.ID, &errMsg)
+				logger.Warn("Failed to persist merged diarization results", "job_id", job.ID, "error", errMsg)
+				return nil
+			}
 		}
 	}
 
@@ -715,6 +752,12 @@ func (u *UnifiedTranscriptionService) convertToPyannoteParams(params models.Whis
 		"device":             "auto",
 	}
 
+	model := params.DiarizeModel
+	if model == "" || model == ModelPyannote {
+		model = ModelDiarization31
+	}
+	paramMap["model"] = model
+
 	if params.MinSpeakers != nil {
 		paramMap["min_speakers"] = *params.MinSpeakers
 	}
@@ -935,4 +978,33 @@ func min(a, b float64) float64 {
 		return a
 	}
 	return b
+}
+
+func (u *UnifiedTranscriptionService) preflightDiarization(params models.WhisperXParams, diarizationModelID string) error {
+	if diarizationModelID != ModelPyannote {
+		return nil
+	}
+
+	model := params.DiarizeModel
+	if model == "" || model == ModelPyannote {
+		model = ModelDiarization31
+	}
+	requiredModels := []string{model}
+	if model == ModelDiarization31 {
+		requiredModels = append(requiredModels, ModelPyannoteSeg30)
+	}
+
+	hfToken := resolveHFToken(params)
+	if hfToken == "" {
+		return fmt.Errorf("HuggingFace token is required for PyAnnote diarization. Ensure your token has access to: %s. Set HF_TOKEN or provide hf_token in the request", strings.Join(requiredModels, ", "))
+	}
+
+	return nil
+}
+
+func resolveHFToken(params models.WhisperXParams) string {
+	if params.HfToken != nil && strings.TrimSpace(*params.HfToken) != "" {
+		return strings.TrimSpace(*params.HfToken)
+	}
+	return strings.TrimSpace(os.Getenv("HF_TOKEN"))
 }

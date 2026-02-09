@@ -15,6 +15,8 @@ type TranscriptionJob struct {
 	AudioPath             string         `json:"audio_path" gorm:"type:text;not null"`
 	Transcript            *string        `json:"transcript,omitempty" gorm:"type:text"`
 	Diarization           bool           `json:"diarization" gorm:"type:boolean;default:false"`
+	DiarizationStatus     string         `json:"diarization_status" gorm:"type:varchar(20);default:'none'"` // none, processing, completed, failed
+	DiarizationError      *string        `json:"diarization_error,omitempty" gorm:"type:text"`
 	Summary               *string        `json:"summary,omitempty" gorm:"type:text"`
 	ErrorMessage          *string        `json:"error_message,omitempty" gorm:"type:text"`
 	IsMultiTrack          bool           `json:"is_multi_track" gorm:"type:boolean;default:false"`
@@ -44,6 +46,13 @@ const (
 	StatusProcessing JobStatus = "processing"
 	StatusCompleted  JobStatus = "completed"
 	StatusFailed     JobStatus = "failed"
+)
+
+const (
+	DiarizationStatusNone       = "none"
+	DiarizationStatusProcessing = "processing"
+	DiarizationStatusCompleted  = "completed"
+	DiarizationStatusFailed     = "failed"
 )
 
 // WhisperXParams contains parameters for WhisperX transcription

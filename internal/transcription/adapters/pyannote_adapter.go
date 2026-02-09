@@ -70,8 +70,8 @@ func NewPyAnnoteAdapter(envPath string) *PyAnnoteAdapter {
 			Type:        "string",
 			Required:    false,
 			Default:     "pyannote/speaker-diarization-community-1",
-			Options:     []string{"pyannote/speaker-diarization-community-1"},
-			Description: "PyAnnote model to use",
+			Options:     []string{"pyannote/speaker-diarization-community-1", "pyannote/speaker-diarization-3.1"},
+			Description: "PyAnnote model to use (3.1 requires gated access)",
 			Group:       "basic",
 		},
 
@@ -296,6 +296,13 @@ func (p *PyAnnoteAdapter) Diarize(ctx context.Context, input interfaces.AudioInp
 		hfToken = os.Getenv("HF_TOKEN")
 	}
 	if hfToken == "" {
+		model := p.GetStringParameter(params, "model")
+		if model == "" {
+			model = "pyannote/speaker-diarization-community-1"
+		}
+		if model == "pyannote/speaker-diarization-3.1" {
+			return nil, fmt.Errorf("HuggingFace token is required for PyAnnote diarization. Model %s also requires access to pyannote/segmentation-3.0. Set HF_TOKEN environment variable or provide it in the UI", model)
+		}
 		return nil, fmt.Errorf("HuggingFace token is required for PyAnnote diarization. Set HF_TOKEN environment variable or provide it in the UI")
 	}
 	// Store resolved token in params for buildPyAnnoteArgs
