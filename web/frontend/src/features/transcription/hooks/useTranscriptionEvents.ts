@@ -7,7 +7,7 @@ interface JobUpdateEvent {
     type: string;
     payload: {
         job_id: string;
-        status: string;
+        status: AudioFile['status'];
         error?: string;
         progress?: number;
     };
